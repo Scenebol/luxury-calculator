@@ -1,0 +1,1486 @@
+<!DOCTYPE html>
+<html lang="ko">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
+  <title>해외 명품 사입 계산기</title>
+  <link rel="icon" href="data:image/svg+xml,<svg xmlns=%22http://www.w3.org/2000/svg%22 viewBox=%220 0 100 100%22><text y=%22.9em%22 font-size=%2290%22>💎</text></svg>">
+  <script src="https://cdnjs.cloudflare.com/ajax/libs/react/18.2.0/umd/react.production.min.js"></script>
+  <script src="https://cdnjs.cloudflare.com/ajax/libs/react-dom/18.2.0/umd/react-dom.production.min.js"></script>
+  <script src="https://cdnjs.cloudflare.com/ajax/libs/babel-standalone/7.23.9/babel.min.js"></script>
+  <script src="https://cdnjs.cloudflare.com/ajax/libs/xlsx/0.18.5/xlsx.full.min.js"></script>
+  <style>
+    * { margin: 0; padding: 0; box-sizing: border-box; }
+    html, body, #root { min-height: 100vh; }
+    body { background: #0C0B0F; }
+  </style>
+</head>
+<body>
+  <div id="root"></div>
+  <script type="text/babel">
+    const { useState, useCallback, useEffect } = React;
+
+const COUNTRIES = [
+  { name: "프랑스", vat: 20, fta: true },
+  { name: "이탈리아", vat: 22, fta: true },
+  { name: "독일", vat: 19, fta: true },
+  { name: "스페인", vat: 21, fta: true },
+  { name: "영국", vat: 20, fta: true },
+  { name: "스위스", vat: 7.7, fta: false },
+  { name: "오스트리아", vat: 20, fta: true },
+  { name: "벨기에", vat: 21, fta: true },
+  { name: "네덜란드", vat: 21, fta: true },
+  { name: "포르투갈", vat: 23, fta: true },
+];
+
+const CATEGORIES = [
+  { name: "가방 / 핸드백", dutyRate: 8 },
+  { name: "의류", dutyRate: 13 },
+  { name: "신발", dutyRate: 13 },
+  { name: "시계", dutyRate: 8 },
+  { name: "주얼리 / 보석", dutyRate: 8 },
+  { name: "향수 / 화장품", dutyRate: 6.5 },
+  { name: "선글라스 / 안경", dutyRate: 8 },
+  { name: "벨트 / 지갑 / 소품", dutyRate: 8 },
+  { name: "스카프 / 머플러", dutyRate: 13 },
+  { name: "직접 입력", dutyRate: 0 },
+];
+
+const formatKRW = (num) => {
+  if (!num || isNaN(num)) return "₩0";
+  return "₩" + Math.round(num).toLocaleString("ko-KR");
+};
+
+const formatEUR = (num) => {
+  if (!num || isNaN(num)) return "€0";
+  return "€" + Number(num).toLocaleString("ko-KR", { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+};
+
+function LuxuryImportCalculator() {
+  const [priceEUR, setPriceEUR] = useState("");
+  const [markupPct, setMarkupPct] = useState("");
+  const [exchangeRate, setExchangeRate] = useState("1500");
+  const [countryIdx, setCountryIdx] = useState(0);
+  const [ftaApplied, setFtaApplied] = useState(true);
+  const [categoryIdx, setCategoryIdx] = useState(0);
+  const [customDutyRate, setCustomDutyRate] = useState("");
+  const [sellingPrice, setSellingPrice] = useState("");
+  const [shippingKRW, setShippingKRW] = useState("");
+  const [activeTab, setActiveTab] = useState("calc");
+  const [showBreakdown, setShowBreakdown] = useState(false);
+
+  // 품목 리스트
+  const [items, setItems] = useState([]);
+  const [itemName, setItemName] = useState("");
+
+  // 실시간 환율
+  const [liveRate, setLiveRate] = useState(null);
+  const [rateDate, setRateDate] = useState("");
+  const [rateLoading, setRateLoading] = useState(false);
+  const [rateError, setRateError] = useState("");
+
+  const fetchLiveRate = useCallback(async () => {
+    setRateLoading(true);
+    setRateError("");
+    try {
+      const res = await fetch("https://api.exchangerate-api.com/v4/latest/EUR");
+      if (!res.ok) throw new Error("API 응답 오류");
+      const data = await res.json();
+      const krwRate = data.rates?.KRW;
+      if (krwRate) {
+        setLiveRate(krwRate);
+        setRateDate(data.date || new Date().toISOString().slice(0, 10));
+      } else {
+        throw new Error("KRW 환율 없음");
+      }
+    } catch (e) {
+      setRateError("환율 조회 실패");
+    } finally {
+      setRateLoading(false);
+    }
+  }, []);
+
+  useEffect(() => {
+    fetchLiveRate();
+  }, [fetchLiveRate]);
+
+  const country = COUNTRIES[countryIdx];
+  const category = CATEGORIES[categoryIdx];
+  const baseDutyRate = category.name === "직접 입력" ? (parseFloat(customDutyRate) || 0) : category.dutyRate;
+  const dutyRate = (ftaApplied && country.fta) ? 0 : baseDutyRate;
+
+  const calculate = useCallback(() => {
+    const retailPrice = parseFloat(priceEUR) || 0;
+    const markup = parseFloat(markupPct) || 0;
+    const rate = parseFloat(exchangeRate) || 0;
+    const shipping = parseFloat(shippingKRW) || 0;
+
+    // 0. 마크업 적용 (리테일가에 가산)
+    const markupAmount = retailPrice * (markup / 100);
+    const price = retailPrice + markupAmount;
+
+    // 1. 과세가격 (KRW) - 매입가(면세가) × 환율
+    const cifKRW = price * rate;
+
+    // 3. 관세
+    const customsDuty = cifKRW * (dutyRate / 100);
+
+    // 4. 개별소비세 (과세가격 + 관세가 200만원 초과 시, 초과분의 20%)
+    const baseForSpecial = cifKRW + customsDuty;
+    const specialConsumptionTax = baseForSpecial > 2000000 
+      ? (baseForSpecial - 2000000) * 0.20 
+      : 0;
+
+    // 5. 교육세 (개별소비세의 30%)
+    const educationTax = specialConsumptionTax * 0.30;
+
+    // 6. 부가가치세 (10%)
+    const vatBase = cifKRW + customsDuty + specialConsumptionTax + educationTax;
+    const vat = vatBase * 0.10;
+
+    // 7. 총 세금
+    const totalTax = customsDuty + specialConsumptionTax + educationTax + vat;
+
+    // 8. 총 원가 (매입가 + 세금 + 배송비)
+    const totalCost = cifKRW + totalTax + shipping;
+
+    // 9. 판매가 & 마진
+    const sell = parseFloat(sellingPrice) || 0;
+    const margin = sell > 0 ? sell - totalCost : 0;
+    const marginRate = sell > 0 ? (margin / sell) * 100 : 0;
+
+    return {
+      retailPrice,
+      markupAmount,
+      price,
+      cifKRW,
+      customsDuty,
+      specialConsumptionTax,
+      educationTax,
+      vat,
+      totalTax,
+      totalCost,
+      margin,
+      marginRate,
+      sell,
+      shipping,
+    };
+  }, [priceEUR, markupPct, exchangeRate, country, dutyRate, sellingPrice, shippingKRW]);
+
+  const result = calculate();
+  const hasInput = parseFloat(priceEUR) > 0 && parseFloat(exchangeRate) > 0;
+
+  const addItem = () => {
+    if (!hasInput) return;
+    const name = itemName.trim() || `품목 ${items.length + 1}`;
+    setItems(prev => [...prev, {
+      id: Date.now(),
+      name,
+      category: category.name,
+      country: country.name,
+      ftaApplied: ftaApplied && country.fta,
+      priceEUR: result.price,
+      retailPrice: result.retailPrice,
+      markupPct: parseFloat(markupPct) || 0,
+      markupAmount: result.markupAmount,
+      exchangeRate: parseFloat(exchangeRate),
+      dutyRate,
+      cifKRW: result.cifKRW,
+      customsDuty: result.customsDuty,
+      specialConsumptionTax: result.specialConsumptionTax,
+      educationTax: result.educationTax,
+      vat: result.vat,
+      totalTax: result.totalTax,
+      totalCost: result.totalCost,
+      shippingKRW: result.shipping,
+      sellingPrice: result.sell,
+      margin: result.margin,
+      marginRate: result.marginRate,
+    }]);
+    // 입력 초기화
+    setItemName("");
+    setPriceEUR("");
+    setMarkupPct("");
+    setSellingPrice("");
+    setShippingKRW("");
+  };
+
+  const removeItem = (id) => {
+    setItems(prev => prev.filter(item => item.id !== id));
+  };
+
+  const clearItems = () => setItems([]);
+
+  // 전체 정산 합계
+  const totals = items.reduce((acc, item) => ({
+    cifKRW: acc.cifKRW + item.cifKRW,
+    customsDuty: acc.customsDuty + item.customsDuty,
+    specialConsumptionTax: acc.specialConsumptionTax + item.specialConsumptionTax,
+    educationTax: acc.educationTax + item.educationTax,
+    vat: acc.vat + item.vat,
+    totalTax: acc.totalTax + item.totalTax,
+    totalCost: acc.totalCost + item.totalCost,
+    shippingKRW: acc.shippingKRW + item.shippingKRW,
+    priceEUR: acc.priceEUR + item.priceEUR,
+    sellingPrice: acc.sellingPrice + item.sellingPrice,
+    margin: acc.margin + item.margin,
+  }), { cifKRW: 0, customsDuty: 0, specialConsumptionTax: 0, educationTax: 0, vat: 0, totalTax: 0, totalCost: 0, shippingKRW: 0, priceEUR: 0, sellingPrice: 0, margin: 0 });
+
+  const exportToExcel = () => {
+    if (items.length === 0) return;
+
+    // 품목 상세 시트 데이터
+    const detailRows = items.map((item, idx) => ({
+      "No": idx + 1,
+      "품목명": item.name,
+      "카테고리": item.category,
+      "구매국가": item.country,
+      "FTA적용": item.ftaApplied ? "O" : "X",
+      "리테일가(EUR)": Math.round(item.retailPrice * 100) / 100,
+      "마크업(%)": item.markupPct,
+      "마크업금액(EUR)": Math.round(item.markupAmount * 100) / 100,
+      "매입가(EUR)": Math.round(item.priceEUR * 100) / 100,
+      "적용환율": item.exchangeRate,
+      "과세가격(KRW)": Math.round(item.cifKRW),
+      "관세율(%)": item.dutyRate,
+      "관세(KRW)": Math.round(item.customsDuty),
+      "개별소비세(KRW)": Math.round(item.specialConsumptionTax),
+      "교육세(KRW)": Math.round(item.educationTax),
+      "부가세(KRW)": Math.round(item.vat),
+      "총세금(KRW)": Math.round(item.totalTax),
+      "배송비(KRW)": Math.round(item.shippingKRW),
+      "총원가(KRW)": Math.round(item.totalCost),
+      "판매가(KRW)": Math.round(item.sellingPrice),
+      "마진(KRW)": Math.round(item.margin),
+      "마진율(%)": Math.round(item.marginRate * 10) / 10,
+    }));
+
+    // 합계 행
+    detailRows.push({
+      "No": "",
+      "품목명": "【 합계 】",
+      "카테고리": "",
+      "구매국가": "",
+      "FTA적용": "",
+      "리테일가(EUR)": "",
+      "마크업(%)": "",
+      "마크업금액(EUR)": "",
+      "매입가(EUR)": Math.round(totals.priceEUR * 100) / 100,
+      "적용환율": "",
+      "과세가격(KRW)": Math.round(totals.cifKRW),
+      "관세율(%)": "",
+      "관세(KRW)": Math.round(totals.customsDuty),
+      "개별소비세(KRW)": Math.round(totals.specialConsumptionTax),
+      "교육세(KRW)": Math.round(totals.educationTax),
+      "부가세(KRW)": Math.round(totals.vat),
+      "총세금(KRW)": Math.round(totals.totalTax),
+      "배송비(KRW)": Math.round(totals.shippingKRW),
+      "총원가(KRW)": Math.round(totals.totalCost),
+      "판매가(KRW)": Math.round(totals.sellingPrice),
+      "마진(KRW)": Math.round(totals.margin),
+      "마진율(%)": totals.sellingPrice > 0 ? Math.round((totals.margin / totals.sellingPrice) * 1000) / 10 : "",
+    });
+
+    const ws = XLSX.utils.json_to_sheet(detailRows);
+
+    // 열 너비 설정
+    ws["!cols"] = [
+      { wch: 5 },  // No
+      { wch: 24 }, // 품목명
+      { wch: 14 }, // 카테고리
+      { wch: 10 }, // 구매국가
+      { wch: 7 },  // FTA
+      { wch: 14 }, // 리테일가
+      { wch: 9 },  // 마크업%
+      { wch: 14 }, // 마크업금액
+      { wch: 13 }, // 매입가
+      { wch: 10 }, // 환율
+      { wch: 14 }, // 과세가격
+      { wch: 9 },  // 관세율
+      { wch: 13 }, // 관세
+      { wch: 14 }, // 개별소비세
+      { wch: 12 }, // 교육세
+      { wch: 12 }, // 부가세
+      { wch: 13 }, // 총세금
+      { wch: 12 }, // 배송비
+      { wch: 14 }, // 총원가
+      { wch: 13 }, // 판매가
+      { wch: 13 }, // 마진
+      { wch: 9 },  // 마진율
+    ];
+
+    const wb = XLSX.utils.book_new();
+    XLSX.utils.book_append_sheet(wb, ws, "사입 정산");
+
+    const today = new Date().toISOString().slice(0, 10).replace(/-/g, "");
+    XLSX.writeFile(wb, `명품사입_정산_${today}.xlsx`);
+  };
+
+  return (
+    <div style={{
+      minHeight: "100vh",
+      background: "#0C0B0F",
+      fontFamily: "'Pretendard', 'Apple SD Gothic Neo', -apple-system, sans-serif",
+      color: "#E8E4DC",
+      padding: "0",
+      position: "relative",
+      overflow: "hidden",
+    }}>
+      {/* Subtle luxury grain overlay */}
+      <div style={{
+        position: "fixed", top: 0, left: 0, right: 0, bottom: 0,
+        background: `radial-gradient(ellipse at 20% 0%, rgba(180,155,110,0.06) 0%, transparent 60%),
+                     radial-gradient(ellipse at 80% 100%, rgba(180,155,110,0.04) 0%, transparent 60%)`,
+        pointerEvents: "none", zIndex: 0,
+      }} />
+
+      <div style={{
+        maxWidth: 520,
+        margin: "0 auto",
+        padding: "32px 20px 60px",
+        position: "relative",
+        zIndex: 1,
+      }}>
+        {/* Header */}
+        <div style={{ textAlign: "center", marginBottom: 36 }}>
+          <div style={{
+            fontSize: 11,
+            letterSpacing: 6,
+            color: "#B49B6E",
+            textTransform: "uppercase",
+            marginBottom: 8,
+            fontWeight: 500,
+          }}>
+            Luxury Import
+          </div>
+          <h1 style={{
+            fontSize: 26,
+            fontWeight: 300,
+            letterSpacing: 1,
+            margin: 0,
+            color: "#F2EDE6",
+          }}>
+            해외 명품 사입 계산기
+          </h1>
+          <div style={{
+            width: 40,
+            height: 1,
+            background: "linear-gradient(90deg, transparent, #B49B6E, transparent)",
+            margin: "14px auto 0",
+          }} />
+        </div>
+
+        {/* Tabs */}
+        <div style={{
+          display: "flex",
+          gap: 0,
+          marginBottom: 28,
+          borderBottom: "1px solid rgba(180,155,110,0.15)",
+        }}>
+          {[
+            { key: "calc", label: "원가 계산" },
+            { key: "margin", label: "마진 분석" },
+            { key: "summary", label: `정산 (${items.length})` },
+          ].map(tab => (
+            <button
+              key={tab.key}
+              onClick={() => setActiveTab(tab.key)}
+              style={{
+                flex: 1,
+                padding: "12px 0",
+                background: "none",
+                border: "none",
+                borderBottom: activeTab === tab.key ? "2px solid #B49B6E" : "2px solid transparent",
+                color: activeTab === tab.key ? "#F2EDE6" : "#6B6560",
+                fontSize: 14,
+                fontWeight: activeTab === tab.key ? 500 : 400,
+                cursor: "pointer",
+                letterSpacing: 1,
+                transition: "all 0.3s ease",
+              }}
+            >
+              {tab.label}
+            </button>
+          ))}
+        </div>
+
+        {activeTab === "calc" && (
+          <div>
+            {/* Item Name */}
+            <InputSection title="품목명">
+              <input
+                type="text"
+                value={itemName}
+                onChange={(e) => setItemName(e.target.value)}
+                placeholder="예: 샤넬 클래식 플랩백, 구찌 로퍼 등"
+                style={inputStyle({})}
+              />
+            </InputSection>
+
+            {/* Purchase Price */}
+            <InputSection title="리테일가 (유로)">
+              <div style={{ position: "relative" }}>
+                <span style={{
+                  position: "absolute", left: 16, top: "50%", transform: "translateY(-50%)",
+                  color: "#B49B6E", fontSize: 18, fontWeight: 300,
+                }}>€</span>
+                <input
+                  type="number"
+                  inputMode="decimal"
+                  value={priceEUR}
+                  onChange={(e) => setPriceEUR(e.target.value)}
+                  placeholder="0.00"
+                  style={inputStyle({ paddingLeft: 38 })}
+                />
+              </div>
+            </InputSection>
+
+            {/* Markup */}
+            <InputSection title="부티크 마크업 (가산율 %)">
+              <div style={{ display: "flex", gap: 8, alignItems: "center" }}>
+                <div style={{ position: "relative", flex: 1 }}>
+                  <input
+                    type="number"
+                    inputMode="decimal"
+                    value={markupPct}
+                    onChange={(e) => setMarkupPct(e.target.value)}
+                    placeholder="0"
+                    style={inputStyle({})}
+                  />
+                  <span style={{
+                    position: "absolute", right: 16, top: "50%", transform: "translateY(-50%)",
+                    color: "#4A4540", fontSize: 12,
+                  }}>%</span>
+                </div>
+                {parseFloat(priceEUR) > 0 && parseFloat(markupPct) > 0 && (
+                  <div style={{
+                    background: "rgba(180,155,110,0.1)",
+                    border: "1px solid rgba(180,155,110,0.2)",
+                    borderRadius: 10,
+                    padding: "10px 14px",
+                    minWidth: 130,
+                    textAlign: "center",
+                  }}>
+                    <div style={{ fontSize: 9, color: "#8A8580", marginBottom: 2, letterSpacing: 0.5 }}>실 매입가</div>
+                    <div style={{ fontSize: 16, fontWeight: 400, color: "#E8D5B0" }}>
+                      {formatEUR(result.price)}
+                    </div>
+                  </div>
+                )}
+              </div>
+              <div style={{ display: "flex", gap: 6, marginTop: 8 }}>
+                {[10, 15, 20, 25, 30, 35].map(pct => (
+                  <button
+                    key={pct}
+                    onClick={() => setMarkupPct(pct.toString())}
+                    style={{
+                      flex: 1,
+                      padding: "7px 0",
+                      background: parseFloat(markupPct) === pct ? "rgba(180,155,110,0.15)" : "rgba(255,255,255,0.03)",
+                      border: parseFloat(markupPct) === pct ? "1px solid rgba(180,155,110,0.4)" : "1px solid rgba(255,255,255,0.06)",
+                      borderRadius: 6,
+                      color: parseFloat(markupPct) === pct ? "#E8D5B0" : "#6B6560",
+                      fontSize: 11,
+                      cursor: "pointer",
+                      transition: "all 0.2s",
+                      fontWeight: parseFloat(markupPct) === pct ? 500 : 400,
+                    }}
+                  >
+                    {pct}%
+                  </button>
+                ))}
+              </div>
+            </InputSection>
+
+            {/* Exchange Rate */}
+            <InputSection title="적용 환율 (EUR → KRW)">
+              <div style={{ position: "relative" }}>
+                <span style={{
+                  position: "absolute", left: 16, top: "50%", transform: "translateY(-50%)",
+                  color: "#6B6560", fontSize: 13,
+                }}>₩</span>
+                <input
+                  type="number"
+                  inputMode="decimal"
+                  value={exchangeRate}
+                  onChange={(e) => setExchangeRate(e.target.value)}
+                  placeholder="1500"
+                  style={inputStyle({ paddingLeft: 36 })}
+                />
+                <span style={{
+                  position: "absolute", right: 16, top: "50%", transform: "translateY(-50%)",
+                  color: "#4A4540", fontSize: 12,
+                }}>/€1</span>
+              </div>
+              {/* Live Rate Info */}
+              <div style={{
+                marginTop: 10,
+                background: liveRate
+                  ? "rgba(110,160,200,0.08)"
+                  : "rgba(255,255,255,0.02)",
+                border: liveRate
+                  ? "1px solid rgba(110,160,200,0.2)"
+                  : "1px solid rgba(255,255,255,0.06)",
+                borderRadius: 10,
+                padding: "12px 14px",
+                display: "flex",
+                justifyContent: "space-between",
+                alignItems: "center",
+                transition: "all 0.3s ease",
+              }}>
+                <div>
+                  <div style={{ fontSize: 11, color: "#8A8580", marginBottom: 3, display: "flex", alignItems: "center", gap: 6 }}>
+                    <span style={{
+                      width: 6, height: 6, borderRadius: 3,
+                      background: liveRate ? "#6EB4D0" : rateError ? "#C86464" : "#6B6560",
+                      display: "inline-block",
+                      animation: rateLoading ? "pulse 1s infinite" : "none",
+                    }} />
+                    {rateLoading ? "환율 조회 중..." : rateError ? rateError : `오늘의 고시 환율`}
+                  </div>
+                  {liveRate && (
+                    <div style={{ display: "flex", alignItems: "baseline", gap: 6 }}>
+                      <span style={{ fontSize: 18, fontWeight: 400, color: "#C8DDE8" }}>
+                        ₩{Math.round(liveRate).toLocaleString("ko-KR")}
+                      </span>
+                      <span style={{ fontSize: 10, color: "#5A8A9E" }}>
+                        / €1 · {rateDate}
+                      </span>
+                    </div>
+                  )}
+                </div>
+                <div style={{ display: "flex", gap: 6 }}>
+                  {liveRate && (
+                    <button
+                      onClick={() => setExchangeRate(Math.round(liveRate).toString())}
+                      style={{
+                        padding: "8px 14px",
+                        background: "rgba(110,160,200,0.15)",
+                        border: "1px solid rgba(110,160,200,0.3)",
+                        borderRadius: 8,
+                        color: "#A8D0E8",
+                        fontSize: 11,
+                        cursor: "pointer",
+                        fontWeight: 500,
+                        transition: "all 0.2s",
+                        whiteSpace: "nowrap",
+                      }}
+                    >
+                      적용
+                    </button>
+                  )}
+                  <button
+                    onClick={fetchLiveRate}
+                    disabled={rateLoading}
+                    style={{
+                      padding: "8px 10px",
+                      background: "rgba(255,255,255,0.04)",
+                      border: "1px solid rgba(255,255,255,0.08)",
+                      borderRadius: 8,
+                      color: "#6B6560",
+                      fontSize: 11,
+                      cursor: rateLoading ? "not-allowed" : "pointer",
+                      transition: "all 0.2s",
+                      opacity: rateLoading ? 0.5 : 1,
+                    }}
+                  >
+                    ↻
+                  </button>
+                </div>
+              </div>
+            </InputSection>
+
+            {/* Country */}
+            <InputSection title="구매 국가">
+              <div style={{
+                display: "grid",
+                gridTemplateColumns: "repeat(5, 1fr)",
+                gap: 6,
+              }}>
+                {COUNTRIES.map((c, i) => (
+                  <button
+                    key={c.name}
+                    onClick={() => setCountryIdx(i)}
+                    style={{
+                      padding: "10px 4px",
+                      background: countryIdx === i ? "rgba(180,155,110,0.15)" : "rgba(255,255,255,0.03)",
+                      border: countryIdx === i ? "1px solid rgba(180,155,110,0.4)" : "1px solid rgba(255,255,255,0.06)",
+                      borderRadius: 8,
+                      color: countryIdx === i ? "#E8D5B0" : "#7A7570",
+                      fontSize: 11,
+                      cursor: "pointer",
+                      transition: "all 0.2s",
+                      lineHeight: 1.3,
+                    }}
+                  >
+                    <div style={{ fontWeight: countryIdx === i ? 500 : 400 }}>{c.name}</div>
+                    <div style={{ fontSize: 9, marginTop: 2, color: c.fta ? (countryIdx === i ? "#6EB482" : "#4A6B4A") : (countryIdx === i ? "#B49B6E" : "#4A4540") }}>
+                      {c.fta ? "FTA" : "비협정"}
+                    </div>
+                  </button>
+                ))}
+              </div>
+            </InputSection>
+
+            {/* FTA Toggle */}
+            <div style={{
+              marginBottom: 22,
+              background: ftaApplied && country.fta
+                ? "rgba(110,180,130,0.08)"
+                : "rgba(255,255,255,0.02)",
+              border: ftaApplied && country.fta
+                ? "1px solid rgba(110,180,130,0.2)"
+                : "1px solid rgba(255,255,255,0.06)",
+              borderRadius: 12,
+              padding: "14px 18px",
+              transition: "all 0.3s ease",
+            }}>
+              <div style={{
+                display: "flex",
+                justifyContent: "space-between",
+                alignItems: "center",
+              }}>
+                <div>
+                  <div style={{
+                    fontSize: 13,
+                    color: ftaApplied && country.fta ? "#A8D8B8" : "#8A8580",
+                    fontWeight: 500,
+                    display: "flex",
+                    alignItems: "center",
+                    gap: 8,
+                  }}>
+                    FTA 협정 적용
+                    {ftaApplied && country.fta && (
+                      <span style={{
+                        fontSize: 10,
+                        background: "rgba(110,180,130,0.15)",
+                        color: "#6EB482",
+                        padding: "2px 8px",
+                        borderRadius: 4,
+                        fontWeight: 400,
+                      }}>관세 면제</span>
+                    )}
+                  </div>
+                  <div style={{ fontSize: 11, color: "#4A4540", marginTop: 4, lineHeight: 1.4 }}>
+                    {country.fta
+                      ? `${country.name}은(는) 한-EU FTA 협정국입니다`
+                      : `${country.name}은(는) FTA 비협정국입니다 (관세 부과)`}
+                  </div>
+                </div>
+                {/* Toggle Switch */}
+                <button
+                  onClick={() => country.fta && setFtaApplied(!ftaApplied)}
+                  style={{
+                    width: 48,
+                    height: 26,
+                    borderRadius: 13,
+                    border: "none",
+                    background: !country.fta
+                      ? "rgba(255,255,255,0.06)"
+                      : ftaApplied
+                        ? "rgba(110,180,130,0.4)"
+                        : "rgba(255,255,255,0.12)",
+                    cursor: country.fta ? "pointer" : "not-allowed",
+                    position: "relative",
+                    transition: "background 0.3s ease",
+                    flexShrink: 0,
+                    opacity: country.fta ? 1 : 0.4,
+                  }}
+                >
+                  <div style={{
+                    width: 20,
+                    height: 20,
+                    borderRadius: 10,
+                    background: !country.fta
+                      ? "#4A4540"
+                      : ftaApplied
+                        ? "#A8D8B8"
+                        : "#6B6560",
+                    position: "absolute",
+                    top: 3,
+                    left: ftaApplied && country.fta ? 25 : 3,
+                    transition: "all 0.3s ease",
+                    boxShadow: "0 1px 3px rgba(0,0,0,0.3)",
+                  }} />
+                </button>
+              </div>
+              {ftaApplied && country.fta && (
+                <div style={{
+                  marginTop: 10,
+                  paddingTop: 10,
+                  borderTop: "1px solid rgba(110,180,130,0.1)",
+                  fontSize: 10,
+                  color: "#5A8A66",
+                  lineHeight: 1.5,
+                }}>
+                  ※ FTA 원산지증명서(C/O) 구비 시 관세 0% 적용 · 부티크에서 발급 요청 필요
+                </div>
+              )}
+            </div>
+
+            {/* Category */}
+            <InputSection title={ftaApplied && country.fta ? "상품 카테고리 (FTA 관세 면제)" : "상품 카테고리 (관세율)"}>
+              <div style={{
+                display: "grid",
+                gridTemplateColumns: "repeat(2, 1fr)",
+                gap: 6,
+              }}>
+                {CATEGORIES.map((cat, i) => (
+                  <button
+                    key={cat.name}
+                    onClick={() => setCategoryIdx(i)}
+                    style={{
+                      padding: "11px 12px",
+                      background: categoryIdx === i ? "rgba(180,155,110,0.15)" : "rgba(255,255,255,0.03)",
+                      border: categoryIdx === i ? "1px solid rgba(180,155,110,0.4)" : "1px solid rgba(255,255,255,0.06)",
+                      borderRadius: 8,
+                      color: categoryIdx === i ? "#E8D5B0" : "#7A7570",
+                      fontSize: 12,
+                      cursor: "pointer",
+                      transition: "all 0.2s",
+                      textAlign: "left",
+                      display: "flex",
+                      justifyContent: "space-between",
+                      alignItems: "center",
+                    }}
+                  >
+                    <span style={{ fontWeight: categoryIdx === i ? 500 : 400 }}>{cat.name}</span>
+                    {cat.name !== "직접 입력" && (
+                      <span style={{ fontSize: 10, color: categoryIdx === i ? "#B49B6E" : "#4A4540", display: "flex", alignItems: "center", gap: 4 }}>
+                        {ftaApplied && country.fta ? (
+                          <>
+                            <span style={{ textDecoration: "line-through", opacity: 0.4 }}>{cat.dutyRate}%</span>
+                            <span style={{ color: "#6EB482", fontWeight: 500 }}>0%</span>
+                          </>
+                        ) : (
+                          `${cat.dutyRate}%`
+                        )}
+                      </span>
+                    )}
+                  </button>
+                ))}
+              </div>
+              {category.name === "직접 입력" && (
+                <div style={{ marginTop: 8, position: "relative" }}>
+                  <input
+                    type="number"
+                    inputMode="decimal"
+                    value={customDutyRate}
+                    onChange={(e) => setCustomDutyRate(e.target.value)}
+                    placeholder="관세율 입력"
+                    style={inputStyle({})}
+                  />
+                  <span style={{
+                    position: "absolute", right: 16, top: "50%", transform: "translateY(-50%)",
+                    color: "#4A4540", fontSize: 12,
+                  }}>%</span>
+                </div>
+              )}
+            </InputSection>
+
+            {/* Shipping */}
+            <InputSection title="배송비 (원화, 선택)">
+              <div style={{ position: "relative" }}>
+                <span style={{
+                  position: "absolute", left: 16, top: "50%", transform: "translateY(-50%)",
+                  color: "#6B6560", fontSize: 13,
+                }}>₩</span>
+                <input
+                  type="number"
+                  inputMode="numeric"
+                  value={shippingKRW}
+                  onChange={(e) => setShippingKRW(e.target.value)}
+                  placeholder="0"
+                  style={inputStyle({ paddingLeft: 36 })}
+                />
+              </div>
+            </InputSection>
+
+            {/* Results */}
+            {hasInput && (
+              <div style={{
+                marginTop: 32,
+                animation: "fadeUp 0.4s ease",
+              }}>
+                {/* Total Cost Card */}
+                <div style={{
+                  background: "linear-gradient(135deg, rgba(180,155,110,0.12) 0%, rgba(180,155,110,0.04) 100%)",
+                  border: "1px solid rgba(180,155,110,0.25)",
+                  borderRadius: 16,
+                  padding: "28px 24px",
+                  textAlign: "center",
+                  marginBottom: 16,
+                }}>
+                  <div style={{ fontSize: 11, color: "#B49B6E", letterSpacing: 3, marginBottom: 4, textTransform: "uppercase" }}>
+                    총 원가
+                  </div>
+                  <div style={{
+                    fontSize: 36,
+                    fontWeight: 300,
+                    color: "#F2EDE6",
+                    letterSpacing: 1,
+                    lineHeight: 1.2,
+                  }}>
+                    {formatKRW(result.totalCost)}
+                  </div>
+                  <div style={{ fontSize: 12, color: "#6B6560", marginTop: 6 }}>
+                    매입가 {formatEUR(result.price)} × {Number(exchangeRate).toLocaleString()}원 + 세금 {formatKRW(result.totalTax)}
+                    {result.shipping > 0 && ` + 배송 ${formatKRW(result.shipping)}`}
+                  </div>
+                </div>
+
+                {/* Quick Stats */}
+                <div style={{
+                  display: "grid",
+                  gridTemplateColumns: parseFloat(markupPct) > 0 ? "1fr 1fr 1fr" : "1fr 1fr",
+                  gap: 8,
+                  marginBottom: 16,
+                }}>
+                  {parseFloat(markupPct) > 0 && (
+                    <StatCard label="마크업" value={formatEUR(result.markupAmount)} sub={`+${markupPct}%`} />
+                  )}
+                  <StatCard label="매입가" value={formatEUR(result.price)} sub="면세가 (EUR)" />
+                  <StatCard label="총 세금" value={formatKRW(result.totalTax)} sub="한국 통관" />
+                </div>
+
+                {/* Breakdown Toggle */}
+                <button
+                  onClick={() => setShowBreakdown(!showBreakdown)}
+                  style={{
+                    width: "100%",
+                    padding: "14px",
+                    background: "rgba(255,255,255,0.03)",
+                    border: "1px solid rgba(255,255,255,0.06)",
+                    borderRadius: 12,
+                    color: "#8A8580",
+                    fontSize: 13,
+                    cursor: "pointer",
+                    display: "flex",
+                    justifyContent: "space-between",
+                    alignItems: "center",
+                  }}
+                >
+                  <span>전체 계산 내역</span>
+                  <span style={{
+                    transform: showBreakdown ? "rotate(180deg)" : "rotate(0deg)",
+                    transition: "transform 0.3s",
+                    fontSize: 10,
+                  }}>▼</span>
+                </button>
+
+                {showBreakdown && (
+                  <div style={{
+                    marginTop: 8,
+                    background: "rgba(255,255,255,0.02)",
+                    border: "1px solid rgba(255,255,255,0.06)",
+                    borderRadius: 12,
+                    padding: "16px 20px",
+                    animation: "fadeUp 0.3s ease",
+                  }}>
+                    {parseFloat(markupPct) > 0 && (
+                      <BreakdownRow label={`리테일가`} value={formatEUR(result.retailPrice)} note="EUR" />
+                    )}
+                    {parseFloat(markupPct) > 0 && (
+                      <BreakdownRow label={`마크업 (+${markupPct}%)`} value={`+${formatEUR(result.markupAmount)}`} />
+                    )}
+                    <BreakdownRow label="매입가 (EUR)" value={formatEUR(result.price)} note="면세가" />
+                    <div style={{ height: 8 }} />
+                    <BreakdownRow label="과세가격 (CIF)" value={formatKRW(result.cifKRW)} />
+                    <BreakdownRow 
+                      label={`관세 (${dutyRate}%)`} 
+                      value={formatKRW(result.customsDuty)} 
+                      note={ftaApplied && country.fta ? "FTA 면제" : ""}
+                    />
+                    <BreakdownRow 
+                      label="개별소비세 (20%)" 
+                      value={formatKRW(result.specialConsumptionTax)} 
+                      note={result.specialConsumptionTax > 0 ? "200만원 초과분" : "200만원 이하 면제"}
+                    />
+                    <BreakdownRow label="교육세 (30%)" value={formatKRW(result.educationTax)} note="개별소비세의 30%" />
+                    <BreakdownRow label="부가가치세 (10%)" value={formatKRW(result.vat)} isLast />
+                    <div style={{
+                      borderTop: "1px solid rgba(180,155,110,0.2)",
+                      paddingTop: 12,
+                      marginTop: 8,
+                      display: "flex",
+                      justifyContent: "space-between",
+                      fontSize: 14,
+                      fontWeight: 500,
+                      color: "#E8D5B0",
+                    }}>
+                      <span>합계</span>
+                      <span>{formatKRW(result.totalTax)}</span>
+                    </div>
+                  </div>
+                )}
+              </div>
+            )}
+
+            {/* 품목 추가 버튼 */}
+            {hasInput && (
+              <button
+                onClick={addItem}
+                style={{
+                  width: "100%",
+                  marginTop: 20,
+                  padding: "16px",
+                  background: "linear-gradient(135deg, rgba(180,155,110,0.2) 0%, rgba(180,155,110,0.08) 100%)",
+                  border: "1px solid rgba(180,155,110,0.35)",
+                  borderRadius: 12,
+                  color: "#E8D5B0",
+                  fontSize: 15,
+                  fontWeight: 500,
+                  cursor: "pointer",
+                  letterSpacing: 1,
+                  transition: "all 0.2s",
+                  display: "flex",
+                  alignItems: "center",
+                  justifyContent: "center",
+                  gap: 8,
+                }}
+              >
+                <span style={{ fontSize: 18, fontWeight: 300 }}>+</span>
+                정산 리스트에 추가
+              </button>
+            )}
+
+            {/* 현재 리스트 미니 요약 */}
+            {items.length > 0 && (
+              <div
+                onClick={() => setActiveTab("summary")}
+                style={{
+                  marginTop: 12,
+                  padding: "12px 16px",
+                  background: "rgba(180,155,110,0.06)",
+                  border: "1px solid rgba(180,155,110,0.12)",
+                  borderRadius: 10,
+                  cursor: "pointer",
+                  display: "flex",
+                  justifyContent: "space-between",
+                  alignItems: "center",
+                  transition: "all 0.2s",
+                }}
+              >
+                <span style={{ fontSize: 12, color: "#8A8580" }}>
+                  현재 {items.length}개 품목 등록됨
+                </span>
+                <span style={{ fontSize: 13, color: "#B49B6E", fontWeight: 500 }}>
+                  {formatKRW(totals.totalCost)} →
+                </span>
+              </div>
+            )}
+          </div>
+        )}
+
+        {activeTab === "margin" && (
+          <div>
+            {/* Summary of cost */}
+            {hasInput && (
+              <div style={{
+                background: "rgba(180,155,110,0.08)",
+                border: "1px solid rgba(180,155,110,0.15)",
+                borderRadius: 12,
+                padding: "16px 20px",
+                marginBottom: 24,
+                display: "flex",
+                justifyContent: "space-between",
+                alignItems: "center",
+              }}>
+                <div>
+                  <div style={{ fontSize: 11, color: "#8A8580", marginBottom: 2 }}>산출 원가</div>
+                  <div style={{ fontSize: 20, fontWeight: 300, color: "#F2EDE6" }}>{formatKRW(result.totalCost)}</div>
+                </div>
+                <div style={{ textAlign: "right" }}>
+                  <div style={{ fontSize: 11, color: "#8A8580", marginBottom: 2 }}>
+                    {parseFloat(markupPct) > 0 ? `리테일 ${formatEUR(result.retailPrice)}` : '리테일가'}
+                  </div>
+                  <div style={{ fontSize: 14, color: "#B49B6E" }}>
+                    {parseFloat(markupPct) > 0 
+                      ? `→ ${formatEUR(result.price)}` 
+                      : formatEUR(parseFloat(priceEUR) || 0)}
+                  </div>
+                </div>
+              </div>
+            )}
+
+            {!hasInput && (
+              <div style={{
+                padding: "40px 20px",
+                textAlign: "center",
+                color: "#4A4540",
+                fontSize: 13,
+              }}>
+                먼저 '원가 계산' 탭에서 매입가를 입력하세요
+              </div>
+            )}
+
+            {/* Selling Price */}
+            <InputSection title="판매 예정가 (원화)">
+              <div style={{ position: "relative" }}>
+                <span style={{
+                  position: "absolute", left: 16, top: "50%", transform: "translateY(-50%)",
+                  color: "#B49B6E", fontSize: 18, fontWeight: 300,
+                }}>₩</span>
+                <input
+                  type="number"
+                  inputMode="numeric"
+                  value={sellingPrice}
+                  onChange={(e) => setSellingPrice(e.target.value)}
+                  placeholder="0"
+                  style={inputStyle({ paddingLeft: 38, fontSize: 22 })}
+                />
+              </div>
+            </InputSection>
+
+            {/* Quick margin presets */}
+            {hasInput && (
+              <div style={{ marginBottom: 24 }}>
+                <div style={{ fontSize: 11, color: "#6B6560", marginBottom: 8, letterSpacing: 1 }}>마진율 프리셋</div>
+                <div style={{ display: "flex", gap: 8 }}>
+                  {[15, 20, 25, 30, 35].map(pct => {
+                    const presetPrice = Math.round(result.totalCost / (1 - pct / 100));
+                    return (
+                      <button
+                        key={pct}
+                        onClick={() => setSellingPrice(presetPrice.toString())}
+                        style={{
+                          flex: 1,
+                          padding: "10px 4px",
+                          background: "rgba(255,255,255,0.03)",
+                          border: "1px solid rgba(255,255,255,0.06)",
+                          borderRadius: 8,
+                          color: "#8A8580",
+                          fontSize: 12,
+                          cursor: "pointer",
+                          transition: "all 0.2s",
+                          lineHeight: 1.4,
+                        }}
+                      >
+                        <div style={{ fontWeight: 500, color: "#B49B6E" }}>{pct}%</div>
+                        <div style={{ fontSize: 9, marginTop: 2 }}>{formatKRW(presetPrice)}</div>
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
+            )}
+
+            {/* Margin Result */}
+            {hasInput && result.sell > 0 && (
+              <div style={{
+                animation: "fadeUp 0.4s ease",
+              }}>
+                <div style={{
+                  background: result.margin >= 0 
+                    ? "linear-gradient(135deg, rgba(110,180,130,0.12) 0%, rgba(110,180,130,0.04) 100%)"
+                    : "linear-gradient(135deg, rgba(200,100,100,0.12) 0%, rgba(200,100,100,0.04) 100%)",
+                  border: result.margin >= 0 
+                    ? "1px solid rgba(110,180,130,0.25)"
+                    : "1px solid rgba(200,100,100,0.25)",
+                  borderRadius: 16,
+                  padding: "28px 24px",
+                  textAlign: "center",
+                  marginBottom: 16,
+                }}>
+                  <div style={{ 
+                    fontSize: 11, 
+                    color: result.margin >= 0 ? "#6EB482" : "#C86464", 
+                    letterSpacing: 3, 
+                    marginBottom: 4, 
+                    textTransform: "uppercase" 
+                  }}>
+                    {result.margin >= 0 ? "예상 마진" : "적자"}
+                  </div>
+                  <div style={{
+                    fontSize: 36,
+                    fontWeight: 300,
+                    color: result.margin >= 0 ? "#A8D8B8" : "#E89090",
+                    letterSpacing: 1,
+                    lineHeight: 1.2,
+                  }}>
+                    {formatKRW(result.margin)}
+                  </div>
+                  <div style={{ fontSize: 13, color: result.margin >= 0 ? "#6EB482" : "#C86464", marginTop: 6, fontWeight: 500 }}>
+                    마진율 {result.marginRate.toFixed(1)}%
+                  </div>
+                </div>
+
+                {/* Breakdown */}
+                <div style={{
+                  background: "rgba(255,255,255,0.02)",
+                  border: "1px solid rgba(255,255,255,0.06)",
+                  borderRadius: 12,
+                  padding: "16px 20px",
+                }}>
+                  <BreakdownRow label="판매가" value={formatKRW(result.sell)} />
+                  <BreakdownRow label="원가" value={`- ${formatKRW(result.totalCost)}`} />
+                  <div style={{
+                    borderTop: "1px solid rgba(180,155,110,0.15)",
+                    paddingTop: 10,
+                    marginTop: 6,
+                    display: "flex",
+                    justifyContent: "space-between",
+                    fontSize: 14,
+                    fontWeight: 500,
+                    color: result.margin >= 0 ? "#A8D8B8" : "#E89090",
+                  }}>
+                    <span>순이익</span>
+                    <span>{formatKRW(result.margin)}</span>
+                  </div>
+                </div>
+              </div>
+            )}
+          </div>
+        )}
+
+        {activeTab === "summary" && (
+          <div>
+            {items.length === 0 ? (
+              <div style={{
+                padding: "60px 20px",
+                textAlign: "center",
+                color: "#4A4540",
+              }}>
+                <div style={{ fontSize: 32, marginBottom: 12, opacity: 0.3 }}>📋</div>
+                <div style={{ fontSize: 14, marginBottom: 6 }}>등록된 품목이 없습니다</div>
+                <div style={{ fontSize: 12 }}>'원가 계산' 탭에서 품목을 추가해주세요</div>
+              </div>
+            ) : (
+              <div>
+                {/* 전체 합계 카드 */}
+                <div style={{
+                  background: "linear-gradient(135deg, rgba(180,155,110,0.12) 0%, rgba(180,155,110,0.04) 100%)",
+                  border: "1px solid rgba(180,155,110,0.25)",
+                  borderRadius: 16,
+                  padding: "24px 20px",
+                  textAlign: "center",
+                  marginBottom: 20,
+                }}>
+                  <div style={{ fontSize: 11, color: "#B49B6E", letterSpacing: 3, marginBottom: 4, textTransform: "uppercase" }}>
+                    전체 정산 · {items.length}개 품목
+                  </div>
+                  <div style={{
+                    fontSize: 34,
+                    fontWeight: 300,
+                    color: "#F2EDE6",
+                    letterSpacing: 1,
+                    lineHeight: 1.2,
+                  }}>
+                    {formatKRW(totals.totalCost)}
+                  </div>
+                  <div style={{ fontSize: 12, color: "#6B6560", marginTop: 6 }}>
+                    매입 합계 {formatEUR(totals.priceEUR)} · 세금 합계 {formatKRW(totals.totalTax)}
+                    {totals.shippingKRW > 0 && ` · 배송 합계 ${formatKRW(totals.shippingKRW)}`}
+                  </div>
+                </div>
+
+                {/* 세금 합산 요약 */}
+                <div style={{
+                  display: "grid",
+                  gridTemplateColumns: "1fr 1fr 1fr 1fr",
+                  gap: 6,
+                  marginBottom: 20,
+                }}>
+                  <StatCard label="관세" value={formatKRW(totals.customsDuty)} />
+                  <StatCard label="개별소비세" value={formatKRW(totals.specialConsumptionTax)} />
+                  <StatCard label="교육세" value={formatKRW(totals.educationTax)} />
+                  <StatCard label="부가세" value={formatKRW(totals.vat)} />
+                </div>
+
+                {/* 마진 합산 */}
+                {totals.sellingPrice > 0 && (
+                  <div style={{
+                    background: totals.margin >= 0 
+                      ? "rgba(110,180,130,0.08)" 
+                      : "rgba(200,100,100,0.08)",
+                    border: totals.margin >= 0 
+                      ? "1px solid rgba(110,180,130,0.2)" 
+                      : "1px solid rgba(200,100,100,0.2)",
+                    borderRadius: 12,
+                    padding: "14px 18px",
+                    marginBottom: 20,
+                    display: "flex",
+                    justifyContent: "space-between",
+                    alignItems: "center",
+                  }}>
+                    <div>
+                      <div style={{ fontSize: 11, color: "#8A8580", marginBottom: 2 }}>총 판매 예정</div>
+                      <div style={{ fontSize: 14, color: "#C8C0B8" }}>{formatKRW(totals.sellingPrice)}</div>
+                    </div>
+                    <div style={{ textAlign: "right" }}>
+                      <div style={{ fontSize: 11, color: "#8A8580", marginBottom: 2 }}>총 예상 마진</div>
+                      <div style={{ 
+                        fontSize: 18, fontWeight: 500, 
+                        color: totals.margin >= 0 ? "#A8D8B8" : "#E89090" 
+                      }}>
+                        {formatKRW(totals.margin)}
+                      </div>
+                    </div>
+                  </div>
+                )}
+
+                {/* 품목 리스트 */}
+                <div style={{ fontSize: 12, color: "#6B6560", marginBottom: 10, letterSpacing: 1 }}>
+                  품목 내역
+                </div>
+                {items.map((item, idx) => (
+                  <div
+                    key={item.id}
+                    style={{
+                      background: "rgba(255,255,255,0.03)",
+                      border: "1px solid rgba(255,255,255,0.06)",
+                      borderRadius: 12,
+                      padding: "14px 16px",
+                      marginBottom: 8,
+                      animation: "fadeUp 0.3s ease",
+                    }}
+                  >
+                    <div style={{
+                      display: "flex",
+                      justifyContent: "space-between",
+                      alignItems: "flex-start",
+                      marginBottom: 10,
+                    }}>
+                      <div>
+                        <div style={{ fontSize: 14, color: "#E8D5B0", fontWeight: 500, marginBottom: 3 }}>
+                          <span style={{ color: "#4A4540", fontSize: 11, marginRight: 6 }}>#{idx + 1}</span>
+                          {item.name}
+                        </div>
+                        <div style={{ fontSize: 11, color: "#6B6560", display: "flex", gap: 8, flexWrap: "wrap" }}>
+                          <span>{item.category}</span>
+                          <span>·</span>
+                          <span>{item.country}</span>
+                          {item.ftaApplied && <span style={{ color: "#6EB482" }}>FTA</span>}
+                        </div>
+                      </div>
+                      <button
+                        onClick={() => removeItem(item.id)}
+                        style={{
+                          background: "none",
+                          border: "none",
+                          color: "#4A4540",
+                          fontSize: 16,
+                          cursor: "pointer",
+                          padding: "2px 6px",
+                          lineHeight: 1,
+                          transition: "color 0.2s",
+                        }}
+                      >
+                        ×
+                      </button>
+                    </div>
+                    <div style={{
+                      display: "grid",
+                      gridTemplateColumns: "1fr 1fr 1fr",
+                      gap: 8,
+                    }}>
+                      <div>
+                        <div style={{ fontSize: 10, color: "#4A4540", marginBottom: 2 }}>매입가</div>
+                        <div style={{ fontSize: 13, color: "#C8C0B8" }}>{formatEUR(item.priceEUR)}</div>
+                      </div>
+                      <div>
+                        <div style={{ fontSize: 10, color: "#4A4540", marginBottom: 2 }}>세금</div>
+                        <div style={{ fontSize: 13, color: "#C8C0B8" }}>{formatKRW(item.totalTax)}</div>
+                      </div>
+                      <div style={{ textAlign: "right" }}>
+                        <div style={{ fontSize: 10, color: "#4A4540", marginBottom: 2 }}>원가</div>
+                        <div style={{ fontSize: 13, color: "#E8D5B0", fontWeight: 500 }}>{formatKRW(item.totalCost)}</div>
+                      </div>
+                    </div>
+                    {item.sellingPrice > 0 && (
+                      <div style={{
+                        marginTop: 8,
+                        paddingTop: 8,
+                        borderTop: "1px solid rgba(255,255,255,0.04)",
+                        display: "flex",
+                        justifyContent: "space-between",
+                        alignItems: "center",
+                      }}>
+                        <span style={{ fontSize: 11, color: "#6B6560" }}>판매가 {formatKRW(item.sellingPrice)}</span>
+                        <span style={{ 
+                          fontSize: 12, fontWeight: 500,
+                          color: item.margin >= 0 ? "#6EB482" : "#C86464"
+                        }}>
+                          마진 {formatKRW(item.margin)} ({item.marginRate.toFixed(1)}%)
+                        </span>
+                      </div>
+                    )}
+                  </div>
+                ))}
+
+                {/* 액션 버튼들 */}
+                <div style={{ display: "flex", gap: 8, marginTop: 16 }}>
+                  <button
+                    onClick={exportToExcel}
+                    style={{
+                      flex: 1,
+                      padding: "14px",
+                      background: "linear-gradient(135deg, rgba(110,160,200,0.15) 0%, rgba(110,160,200,0.06) 100%)",
+                      border: "1px solid rgba(110,160,200,0.3)",
+                      borderRadius: 10,
+                      color: "#A8D0E8",
+                      fontSize: 13,
+                      fontWeight: 500,
+                      cursor: "pointer",
+                      transition: "all 0.2s",
+                      display: "flex",
+                      alignItems: "center",
+                      justifyContent: "center",
+                      gap: 6,
+                    }}
+                  >
+                    <span style={{ fontSize: 15 }}>📊</span>
+                    엑셀 저장
+                  </button>
+                  <button
+                    onClick={clearItems}
+                    style={{
+                      padding: "14px 20px",
+                      background: "none",
+                      border: "1px solid rgba(200,100,100,0.15)",
+                      borderRadius: 10,
+                      color: "#6B5050",
+                      fontSize: 12,
+                      cursor: "pointer",
+                      transition: "all 0.2s",
+                    }}
+                  >
+                    전체 삭제
+                  </button>
+                </div>
+              </div>
+            )}
+          </div>
+        )}
+
+        {/* Info Footer */}
+        <div style={{
+          marginTop: 40,
+          padding: "16px 0",
+          borderTop: "1px solid rgba(255,255,255,0.05)",
+          fontSize: 10,
+          color: "#3A3530",
+          lineHeight: 1.6,
+          textAlign: "center",
+        }}>
+          <div style={{ marginBottom: 4 }}>
+            FTA 협정국 관세 면제 (원산지증명서 필요) · 마크업: 리테일가 대비 부티크 가산율
+          </div>
+          <div style={{ marginBottom: 4 }}>
+            개별소비세: 과세가격+관세 200만원 초과분의 20% · 교육세: 개별소비세의 30%
+          </div>
+          <div>
+            부가세: (과세가격+관세+개별소비세+교육세)의 10% · 매입가: VAT 제외 면세가 기준
+          </div>
+          <div style={{ marginTop: 8, color: "#4A4540" }}>
+            ※ 실제 세금은 품목 HS코드, 환율 고시에 따라 달라질 수 있습니다
+          </div>
+        </div>
+      </div>
+
+      <style>{`
+        @import url('https://cdn.jsdelivr.net/gh/orioncactus/pretendard@v1.3.9/dist/web/static/pretendard-dynamic-subset.min.css');
+        
+        @keyframes fadeUp {
+          from { opacity: 0; transform: translateY(10px); }
+          to { opacity: 1; transform: translateY(0); }
+        }
+        
+        @keyframes pulse {
+          0%, 100% { opacity: 1; }
+          50% { opacity: 0.3; }
+        }
+        
+        input[type="number"]::-webkit-inner-spin-button,
+        input[type="number"]::-webkit-outer-spin-button {
+          -webkit-appearance: none;
+          margin: 0;
+        }
+        input[type="number"] { -moz-appearance: textfield; }
+        
+        input::placeholder { color: #3A3530; }
+        input:focus { outline: none; border-color: rgba(180,155,110,0.4) !important; }
+        
+        button:hover { opacity: 0.85; }
+        
+        * { box-sizing: border-box; }
+      `}</style>
+    </div>
+  );
+}
+
+function InputSection({ title, children }) {
+  return (
+    <div style={{ marginBottom: 22 }}>
+      <label style={{
+        display: "block",
+        fontSize: 12,
+        color: "#8A8580",
+        marginBottom: 8,
+        letterSpacing: 0.5,
+        fontWeight: 400,
+      }}>
+        {title}
+      </label>
+      {children}
+    </div>
+  );
+}
+
+function StatCard({ label, value, sub }) {
+  return (
+    <div style={{
+      background: "rgba(255,255,255,0.03)",
+      border: "1px solid rgba(255,255,255,0.06)",
+      borderRadius: 12,
+      padding: "14px 10px",
+      textAlign: "center",
+    }}>
+      <div style={{ fontSize: 10, color: "#6B6560", marginBottom: 4, letterSpacing: 0.5 }}>{label}</div>
+      <div style={{ fontSize: 14, fontWeight: 400, color: "#E8D5B0", lineHeight: 1.2 }}>{value}</div>
+      {sub && <div style={{ fontSize: 9, color: "#4A4540", marginTop: 3 }}>{sub}</div>}
+    </div>
+  );
+}
+
+function BreakdownRow({ label, value, note, isLast }) {
+  const isFtaNote = note && note.includes("FTA");
+  return (
+    <div style={{
+      display: "flex",
+      justifyContent: "space-between",
+      alignItems: "center",
+      padding: "8px 0",
+      borderBottom: isLast ? "none" : "1px solid rgba(255,255,255,0.03)",
+    }}>
+      <div>
+        <span style={{ fontSize: 13, color: "#8A8580" }}>{label}</span>
+        {note && <span style={{ fontSize: 10, color: isFtaNote ? "#6EB482" : "#4A4540", marginLeft: 6, fontWeight: isFtaNote ? 500 : 400 }}>{note}</span>}
+      </div>
+      <span style={{ fontSize: 13, color: "#C8C0B8", fontWeight: 400 }}>{value}</span>
+    </div>
+  );
+}
+
+function inputStyle(overrides = {}) {
+  return {
+    width: "100%",
+    padding: "14px 16px",
+    background: "rgba(255,255,255,0.04)",
+    border: "1px solid rgba(255,255,255,0.08)",
+    borderRadius: 10,
+    color: "#E8E4DC",
+    fontSize: 18,
+    fontWeight: 300,
+    fontFamily: "inherit",
+    transition: "border-color 0.2s",
+    ...overrides,
+  };
+}
+
+    ReactDOM.createRoot(document.getElementById('root')).render(
+      React.createElement(LuxuryImportCalculator)
+    );
+  </script>
+</body>
+</html>
